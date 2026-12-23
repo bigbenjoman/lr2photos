@@ -25,11 +25,12 @@ untouched original, with the Lightroom edit attached as a normal Photos edit, so
 
 ## Safeguards
 
-- Never deletes anything, and never edits an asset it did not create.
+- Never deletes anything, and never edits an existing photo unless you confirm with `attach-edits`.
 - Refuses to touch the main library unless you type the exact number of photos to add.
 - Tests run in a separate library. PhotoKit has no public API for that, so an undocumented one is used, for tests only.
 - Duplicates are blocked by content hash within the batch, against a crash-safe ledger, and against the library itself.
-- If an original is already in Photos, it is left alone. Any Lightroom edit it lacks is reported, not applied.
+- If an original is already in Photos, `import` leaves it alone and reports any Lightroom edit it lacks. `attach-edits`
+  lists those photos, and adds the edits only when you repeat it with the exact count. Photos edits are never replaced.
 - Anything uncertain is held and reported, not guessed.
 
 ## Use

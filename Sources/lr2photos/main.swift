@@ -237,10 +237,38 @@ func duplicatesCommand(_ a: Args) throws {
     for (k, v) in n.sorted(by: { $0.key < $1.key }) { say("\(k): \(v)") }
 }
 
+/// For edited photos whose exact original is already in the library. Lists them unless --apply COUNT matches.
+func attachCommand(_ a: Args) throws {
+    let s: PhotosStore = try a["test-library"].map { try .test(URL(fileURLWithPath: $0)) } ?? .system()
+    let index = try ExistingIndex(s), ledger = try openLedger(a, s)
+    var todo: [(PlanItem, String)] = [], own = 0, unknown = 0
+    for i in try loadPlan(a) where i.status == .ready && i.edited {
+        switch findExisting(i, index, s, network: a["apply"] != nil) {
+        case .exact(let x) where x.hasAdjustments: own += 1; say("KEEP \(i.fileName): already has an edit in Photos")
+        case .exact(let x): todo.append((i, x.localIdentifier)); say("WOULD ADD EDIT \(i.fileName) (\(x.creationDate.map { "\($0)" } ?? "undated")) \(x.localIdentifier)")
+        case .unknown: unknown += 1; say("UNKNOWN \(i.fileName): possible match is only in iCloud")
+        case .none, .sameMoment: break
+        }
+    }
+    say("edits to add: \(todo.count); already edited, kept: \(own); could not check: \(unknown)")
+    guard let n = a["apply"] else { say("nothing changed; repeat with --apply \(todo.count) to add them"); return }
+    guard n == String(todo.count) else { throw Stop("--apply \(n) does not match \(todo.count); nothing changed") }
+    var ok = 0, bad = 0
+    for (i, id) in todo {
+        do {
+            try autoreleasepool { try s.attachEdit(i, to: id) }
+            try ledger.record(i.sha256, id: id, .done); ok += 1; say("EDIT ADDED \(i.fileName)")
+        } catch { bad += 1; say("FAILED \(i.fileName): \(error)") }
+    }
+    say("edits added \(ok), failed \(bad); assets: \(try s.all().count)")
+    if bad > 0 { throw Stop("some edits were not added") }
+}
+
 let usage = """
     lr2photos plan --catalog MCAT --originals DIR --export DIR [--renders DIR] [--only LIST] --work DIR
     lr2photos duplicates --work DIR [--test-library LIB]       read-only
     lr2photos import --work DIR --test-library LIB
+    lr2photos attach-edits --work DIR [--test-library LIB] [--apply COUNT]   lists only, without --apply
     lr2photos verify --work DIR [--test-library LIB]
     lr2photos revert-test --work DIR --test-library LIB
     """
@@ -252,6 +280,7 @@ do {
     case "import": try importCommand(a)
     case "verify": try verifyCommand(a, revert: false)
     case "revert-test": try verifyCommand(a, revert: true)
+    case "attach-edits": try attachCommand(a)
     case "duplicates": try duplicatesCommand(a)
     default: say(usage); exit(2)
     }

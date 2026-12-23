@@ -90,6 +90,31 @@ final class PhotosStore {
         return id
     }
 
+    /// Attaches Adobe's render to a photo already in the library. The original is untouched and revertible.
+    /// Refuses if the photo has any edit, so work done in Photos is never replaced.
+    func attachEdit(_ item: PlanItem, to id: String) throws {
+        guard let r = item.render else { throw Stop("no render") }
+        let render = URL(fileURLWithPath: r)
+        let provenance = try JSONEncoder().encode(Provenance(sha256: item.sha256, fileName: item.fileName,
+                                                             renderSHA256: Hashing.sha256(render)))
+        guard let before = try asset(id) else { throw Stop("photo is gone") }
+        guard before.canPerform(.content) else { throw Stop("Photos does not allow editing this photo") }
+        let o = PHContentEditingInputRequestOptions(); o.isNetworkAccessAllowed = true
+        var input: PHContentEditingInput?, info: [AnyHashable: Any] = [:], answered = false
+        let request = before.requestContentEditingInput(with: o) { input = $0; info = $1; answered = true }
+        // Photos answers on the main thread, so keep the main run loop turning instead of blocking it.
+        let deadline = Date(timeIntervalSinceNow: 300)
+        while !answered, Date() < deadline { RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.1)) }
+        guard answered else { before.cancelContentEditingInputRequest(request); throw Stop("timed out fetching the original") }
+        guard let input else { throw Stop("Photos did not provide the original: \(info[PHContentEditingInputErrorKey] ?? "no reason")") }
+        let out = PHContentEditingOutput(contentEditingInput: input)
+        out.adjustmentData = PHAdjustmentData(formatIdentifier: Provenance.format, formatVersion: Provenance.version, data: provenance)
+        try FileManager.default.copyItem(at: render, to: out.renderedContentURL)
+        // Fetch again at the last moment: it may have been edited while we waited for iCloud.
+        guard let now = try asset(id), !now.hasAdjustments else { throw Stop("already edited in Photos; left alone") }
+        try library.performChangesAndWait { PHAssetChangeRequest(for: now).contentEditingOutput = out }
+    }
+
     func revert(_ asset: PHAsset) throws {
         guard isTest else { throw Stop("revert test only runs in a test library") }
         try library.performChangesAndWait { PHAssetChangeRequest(for: asset).revertAssetContentToOriginal() }
