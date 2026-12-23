@@ -1,0 +1,13 @@
+.build/
+build/
+work/
+*.photoslibrary
+*.xmp
+*.acr
+*.jpg
+*.jpeg
+*.heic
+*.HEIC
+*.ARW
+*.sqlite
+.DS_Store

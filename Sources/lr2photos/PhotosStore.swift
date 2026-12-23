@@ -1,0 +1,105 @@
+import CoreLocation
+import Foundation
+import LR2Core
+import Photos
+import PhotosBridge
+
+struct Stop: Error, CustomStringConvertible { let description: String; init(_ d: String) { description = d } }
+
+/// What lr2photos stores inside Photos with each edit, so an edited photo can be traced to its Lightroom source.
+struct Provenance: Codable {
+    static let format = "com.lr2photos.lightroom-render", version = "1"
+    var sha256: String
+    var fileName: String
+    var renderSHA256: String
+}
+
+final class PhotosStore {
+    let library: PHPhotoLibrary
+    let isTest: Bool
+    let name: String
+
+    private init(_ l: PHPhotoLibrary, isTest: Bool, name: String) { library = l; self.isTest = isTest; self.name = name }
+
+    static func authorize() throws {
+        let gate = DispatchSemaphore(value: 0)
+        var status = PHAuthorizationStatus.notDetermined
+        PHPhotoLibrary.requestAuthorization(for: .readWrite) { status = $0; gate.signal() }
+        gate.wait()
+        guard status == .authorized else {
+            throw Stop("Photos access is not granted (status \(status.rawValue)). System Settings > Privacy & Security > Photos.")
+        }
+    }
+    static func test(_ url: URL) throws -> PhotosStore {
+        try authorize()
+        return PhotosStore(try LR2TestLibrary.openTest(at: url), isTest: true, name: url.standardizedFileURL.path)
+    }
+    static func system() throws -> PhotosStore {
+        try authorize()
+        return PhotosStore(.shared(), isTest: false, name: "system")
+    }
+
+    func options() throws -> PHFetchOptions {
+        guard isTest else { return PHFetchOptions() }
+        guard let o = LR2TestLibrary.fetchOptions(for: library) else { throw Stop("cannot bind fetches to the test library") }
+        return o
+    }
+    func all() throws -> PHFetchResult<PHAsset> { PHAsset.fetchAssets(with: try options()) }
+    func asset(_ id: String) throws -> PHAsset? {
+        PHAsset.fetchAssets(withLocalIdentifiers: [id], options: try options()).firstObject
+    }
+
+    /// Creates one asset: untouched original plus, for edited photos, Adobe's render as a revertible edit.
+    func add(_ item: PlanItem, willCommit: @escaping (String) throws -> Void) throws -> String {
+        guard let path = item.original else { throw Stop("no original") }
+        let original = URL(fileURLWithPath: path)
+        guard try Hashing.sha256(original) == item.sha256 else { throw Stop("original changed on disk since planning") }
+        var provenance: Data?
+        if let r = item.render {
+            provenance = try JSONEncoder().encode(Provenance(sha256: item.sha256, fileName: item.fileName,
+                                                             renderSHA256: Hashing.sha256(URL(fileURLWithPath: r))))
+        }
+        var id: String?, inner: Error?
+        do {
+            try library.performChangesAndWait {
+                let req = PHAssetCreationRequest.forAsset()
+                let o = PHAssetResourceCreationOptions()
+                o.originalFilename = item.fileName
+                o.shouldMoveFile = false
+                req.addResource(with: .photo, fileURL: original, options: o)
+                guard let ph = req.placeholderForCreatedAsset else { inner = Stop("no placeholder"); return }
+                do {
+                    try willCommit(ph.localIdentifier)
+                    id = ph.localIdentifier
+                    if let r = item.render, let provenance {
+                        let out = PHContentEditingOutput(placeholderForCreatedAsset: ph)
+                        out.adjustmentData = PHAdjustmentData(formatIdentifier: Provenance.format,
+                                                              formatVersion: Provenance.version, data: provenance)
+                        try FileManager.default.copyItem(at: URL(fileURLWithPath: r), to: out.renderedContentURL)
+                        req.contentEditingOutput = out
+                    }
+                } catch { inner = error }
+            }
+        } catch { throw inner ?? error }
+        // The change block cannot be cancelled; report the asset so it is never silently orphaned.
+        if let inner { throw Stop("edit could not be attached; inspect the last imported asset: \(inner)") }
+        guard let id else { throw Stop("Photos returned no identifier") }
+        return id
+    }
+
+    func revert(_ asset: PHAsset) throws {
+        guard isTest else { throw Stop("revert test only runs in a test library") }
+        try library.performChangesAndWait { PHAssetChangeRequest(for: asset).revertAssetContentToOriginal() }
+    }
+
+    /// Bytes of a resource; downloads from iCloud when Optimise Mac Storage has removed the local copy.
+    func data(_ r: PHAssetResource, network: Bool = true) throws -> Data {
+        let o = PHAssetResourceRequestOptions(); o.isNetworkAccessAllowed = network
+        let gate = DispatchSemaphore(value: 0); var d = Data(), err: Error?
+        PHAssetResourceManager.default().requestData(for: r, options: o, dataReceivedHandler: { d.append($0) },
+                                                     completionHandler: { err = $0; gate.signal() })
+        gate.wait()
+        if let err { throw err }
+        return d
+    }
+}

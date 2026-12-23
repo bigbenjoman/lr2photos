@@ -1,0 +1,7 @@
+#!/bin/zsh
+# Runs the app bundle through LaunchServices, so Photos permission belongs to lr2photos and not to the terminal.
+app=${0:A:h}/../build/lr2photos.app; log=$(mktemp -t lr2photos); args=()
+for a in "$@"; do [[ $a == /* || $a == --* || ! -e $a ]] && args+=("$a") || args+=("${a:A}"); done
+open -n -W --stdout "$log" --stderr "$log" "$app" --args "${args[@]}" & pid=$!
+tail -n +1 -f "$log" & t=$!; wait $pid; sleep 0.3; kill $t 2>/dev/null
+tail -1 "$log" | grep -q '^RESULT: OK$'
