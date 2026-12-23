@@ -83,3 +83,10 @@ private func temp() -> URL { FileManager.default.temporaryDirectory.appendingPat
     #expect(XMP.embeddedPacket(in: d).flatMap(XMP.hasSettings) == true)
     #expect(XMP.embeddedPacket(in: Data("<x:xmpmeta depth></x:xmpmeta>".utf8)) == "<x:xmpmeta depth></x:xmpmeta>")
 }
+
+@Test func rendersNamedByHashAreUnmistakable() {
+    let m = RenderMatcher(catalog: [photo("1", "a.arw", "a"), photo("2", "a.arw", "b")], exportOwners: [("a.arw", A), ("a.arw", B)])
+    #expect(m.owner(ofRender: "a.arw.jpg") == nil)
+    #expect(m.owner(ofRender: A + ".jpg") == A && m.owner(ofRender: B + ".jpg") == B)
+    #expect(m.owner(ofRender: String(repeating: "f", count: 64) + ".jpg") == nil)
+}

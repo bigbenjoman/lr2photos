@@ -52,12 +52,14 @@ public struct RenderMatcher {
     private var byExportName: [String: Set<String>] = [:]
     private var byName: [String: Set<String>] = [:]
     private var byStem: [String: Set<String>] = [:]
+    private var hashes: Set<String> = []
 
     /// - exportOwners: exported file name and the SHA-256 of the photo its contents were proven to be.
     public init(catalog: [CatalogPhoto], exportOwners: [(name: String, sha256: String)]) {
         for e in exportOwners { byExportName[e.name.lowercased(), default: []].insert(e.sha256) }
         for p in catalog {
             let n = p.fileName.lowercased()
+            hashes.insert(p.sha256)
             byName[n, default: []].insert(p.sha256)
             byStem[(n as NSString).deletingPathExtension, default: []].insert(p.sha256)
         }
@@ -65,6 +67,8 @@ public struct RenderMatcher {
     /// "DSC1-2.ARW.jpg" was rendered from exported file "DSC1-2.ARW"; "DSC1.jpg" is a plain Lightroom export.
     public func owner(ofRender file: String) -> String? {
         let base = (file.lowercased() as NSString).deletingPathExtension
+        // render-plan.py names files by the original's SHA-256, which cannot be mistaken for another photo.
+        if base.count == 64, base.allSatisfy(\.isHexDigit) { return hashes.contains(base) ? base : nil }
         for table in [byExportName, byName, byStem] {
             if let s = table[base] { return s.count == 1 ? s.first : nil }
         }
