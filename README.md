@@ -3,7 +3,9 @@
 Moves a Lightroom (cloud) library into Apple Photos on macOS. Each photo becomes **one** item in Photos: the
 untouched original, with the Lightroom edit attached as a normal Photos edit, so *Revert to Original* works.
 
-> **Status: in testing.** Importing and reverting have not yet been proven end to end. Do not use it on a library you care about.
+> **Status: pilot passed.** On macOS 27.3, 20 real photos were imported into a separate test library, checked against
+> their sources, and 10 edits reverted to byte-identical originals. Not yet tested: iCloud sync, Optimise Mac Storage,
+> and a full-size run.
 
 ## How it works
 
@@ -27,6 +29,7 @@ untouched original, with the Lightroom edit attached as a normal Photos edit, so
 - Refuses to touch the main library unless you type the exact number of photos to add.
 - Tests run in a separate library. PhotoKit has no public API for that, so an undocumented one is used, for tests only.
 - Duplicates are blocked by content hash within the batch, against a crash-safe ledger, and against the library itself.
+- If an original is already in Photos, it is left alone. Any Lightroom edit it lacks is reported, not applied.
 - Anything uncertain is held and reported, not guessed.
 
 ## Use

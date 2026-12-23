@@ -59,6 +59,7 @@ final class PhotosStore {
             provenance = try JSONEncoder().encode(Provenance(sha256: item.sha256, fileName: item.fileName,
                                                              renderSHA256: Hashing.sha256(URL(fileURLWithPath: r))))
         }
+        let undated = captureTime(original) == nil ? item.captureDate.flatMap { CaptureDate.parse($0) } : nil
         var id: String?, inner: Error?
         do {
             try library.performChangesAndWait {
@@ -67,6 +68,8 @@ final class PhotosStore {
                 o.originalFilename = item.fileName
                 o.shouldMoveFile = false
                 req.addResource(with: .photo, fileURL: original, options: o)
+                // With no date inside the file, Photos would use the time of import; Lightroom knows better.
+                if let undated { req.creationDate = undated }
                 guard let ph = req.placeholderForCreatedAsset else { inner = Stop("no placeholder"); return }
                 do {
                     try willCommit(ph.localIdentifier)

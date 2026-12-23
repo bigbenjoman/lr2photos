@@ -31,20 +31,28 @@ func openLedger(_ a: Args, _ s: PhotosStore) throws -> Ledger {
     try Ledger(url: URL(fileURLWithPath: try a.need("work")).appendingPathComponent("ledger.jsonl"), library: s.name)
 }
 
-/// Finds photos already in the library. Capture times narrow the search (allowing time-zone shifts), then
-/// original bytes decide. Read-only.
+/// Finds photos already in the library. Exact file size (or, failing that, capture time) narrows the search,
+/// then original bytes decide. Size matters because undated or re-dated photos cannot be found by time. Read-only.
 struct ExistingIndex {
     private var byQuarter: [Int: [(TimeInterval, PHAsset)]] = [:]
+    private var bySize: [Int: [PHAsset]] = [:]
+    private(set) var unsized = 0
     init(_ s: PhotosStore) throws {
-        var m: [Int: [(TimeInterval, PHAsset)]] = [:]
+        var m: [Int: [(TimeInterval, PHAsset)]] = [:], sized: [Int: [PHAsset]] = [:], noSize = 0
         try s.all().enumerateObjects { a, _, _ in
+            autoreleasepool {
+                let sizes = PHAssetResource.assetResources(for: a).filter(isOriginal).map(fileSize)
+                for n in Set(sizes) where n > 0 { sized[n, default: []].append(a) }
+                if sizes.isEmpty || sizes.contains(0) { noSize += 1 }
+            }
             guard let t = a.creationDate?.timeIntervalSince1970 else { return }
             m[Self.key(t), default: []].append((t, a))
         }
-        byQuarter = m
+        byQuarter = m; bySize = sized; unsized = noSize
     }
     private static func key(_ t: TimeInterval) -> Int { let s = Int(t.rounded(.down)); return ((s % 900) + 900) % 900 }
 
+    func sameSize(_ n: Int) -> [PHAsset] { bySize[n] ?? [] }
     func sameMoment(_ t: TimeInterval) -> [PHAsset] {
         let k = Self.key(t)
         var out: [PHAsset] = []
@@ -55,14 +63,23 @@ struct ExistingIndex {
     }
 }
 
+func isOriginal(_ r: PHAssetResource) -> Bool { r.type == .photo || r.type == .alternatePhoto }
+/// 0 when this macOS does not report a size. The key is undocumented, so ask before using it.
+func fileSize(_ r: PHAssetResource) -> Int {
+    r.responds(to: NSSelectorFromString("fileSize")) ? (r.value(forKey: "fileSize") as? Int ?? 0) : 0
+}
+
 enum Match { case none, exact(PHAsset), unknown(PHAsset), sameMoment(PHAsset) }
 func findExisting(_ item: PlanItem, _ idx: ExistingIndex, _ s: PhotosStore, network: Bool) -> Match {
-    guard let p = item.original, let t = captureTime(URL(fileURLWithPath: p)) else { return .none }
+    guard let p = item.original else { return .none }
     let size = (try? FileManager.default.attributesOfItem(atPath: p)[.size] as? Int) ?? -1
     var result = Match.none
-    for a in idx.sameMoment(t.timeIntervalSince1970) {
-        for r in PHAssetResource.assetResources(for: a) where r.type == .photo || r.type == .alternatePhoto {
-            if let n = r.value(forKey: "fileSize") as? Int, n > 0, n != size { if case .none = result { result = .sameMoment(a) }; continue }
+    var candidates = idx.sameSize(size)
+    if let t = captureTime(URL(fileURLWithPath: p)) { candidates += idx.sameMoment(t.timeIntervalSince1970) }
+    for a in candidates {
+        for r in PHAssetResource.assetResources(for: a) where isOriginal(r) {
+            let n = fileSize(r)
+            if n > 0, n != size { if case .none = result { result = .sameMoment(a) }; continue }
             guard let d = try? s.data(r, network: network) else { result = .unknown(a); continue }
             if Hashing.sha256(d) == item.sha256 { return .exact(a) }
             if case .none = result { result = .sameMoment(a) }
@@ -100,14 +117,16 @@ func importCommand(_ a: Args) throws {
     }
     let ledger = try openLedger(a, s), index = try ExistingIndex(s)
     say("library: \(s.name); assets before: \(try s.all().count); ready: \(ready.count) of \(plan.count)")
-    var added = 0, skipped = 0, held = 0, failed = 0
+    var added = 0, skipped = 0, held = 0, failed = 0, editsLeft = 0
     for i in ready {
         if let e = ledger.entry(for: i.sha256), try s.asset(e.localIdentifier) != nil {
             if e.state == .done { skipped += 1 } else { held += 1; say("HELD \(i.fileName): an earlier run stopped part-way; asset \(e.localIdentifier) exists, check it") }
             continue
         }
         switch findExisting(i, index, s, network: true) {
-        case .exact(let x): skipped += 1; say("DUPLICATE \(i.fileName): already in library as \(x.localIdentifier)"); continue
+        case .exact(let x): skipped += 1; say("DUPLICATE \(i.fileName): already in library as \(x.localIdentifier)")
+            if i.edited && !x.hasAdjustments { editsLeft += 1; say("  its Lightroom edit was NOT added: the existing photo is left alone") }
+            continue
         case .unknown(let x): held += 1; say("HELD \(i.fileName): could not read possible duplicate \(x.localIdentifier)"); continue
         case .sameMoment, .none: break
         }
@@ -125,6 +144,7 @@ func importCommand(_ a: Args) throws {
         }
     }
     say("added \(added), already present \(skipped), held \(held), failed \(failed); assets after: \(try s.all().count)")
+    if editsLeft > 0 { say("edits not added because the original was already in Photos: \(editsLeft)") }
     if failed + held > 0 { throw Stop("some photos need attention") }
 }
 
@@ -152,13 +172,17 @@ func check(_ i: PlanItem, _ s: PhotosStore, _ id: String, reverted: Bool = false
     let od = try s.data(o)
     if Hashing.sha256(od) != i.sha256 { bad.append("original bytes differ") }
     if o.originalFilename != i.fileName { bad.append("filename \(o.originalFilename)") }
-    let p = imageProperties(CGImageSourceCreateWithData(od as CFData, nil))
-    if let t = captureTime(p), abs((a.creationDate ?? .distantPast).timeIntervalSince(t)) > 1 { bad.append("capture date \(String(describing: a.creationDate)) expected \(t)") }
+    // Read metadata from the file, not from bytes: ImageIO cannot recognise many RAW formats without a name.
+    let source = i.original.map { URL(fileURLWithPath: $0) }
+    let p = imageProperties(source.flatMap { CGImageSourceCreateWithURL($0 as CFURL, nil) })
+    if p.isEmpty { bad.append("could not read the original's metadata, so dates were not checked") }
+    if let t = captureTime(p) ?? i.captureDate.flatMap({ CaptureDate.parse($0) }), abs((a.creationDate ?? .distantPast).timeIntervalSince(t)) > 1 { bad.append("capture date \(String(describing: a.creationDate)) expected \(t)") }
     if let g = p[kCGImagePropertyGPSDictionary] as? [CFString: Any], let la = g[kCGImagePropertyGPSLatitude] as? Double, la != 0 {
         if abs(abs(a.location?.coordinate.latitude ?? 999) - la) > 0.001 { bad.append("location missing or wrong") }
     }
     if !i.edited || reverted {
         if a.hasAdjustments { bad.append("unexpected edit") }
+        if res.contains(where: { $0.type == .fullSizePhoto }) { bad.append("rendered version still present") }
         return bad
     }
     if !a.hasAdjustments { bad.append("no edit attached") }
@@ -199,11 +223,13 @@ func verifyCommand(_ a: Args, revert: Bool) throws {
 /// Read-only comparison of the plan with the main library, without downloading anything from iCloud.
 func duplicatesCommand(_ a: Args) throws {
     let s: PhotosStore = try a["test-library"].map { try .test(URL(fileURLWithPath: $0)) } ?? .system()
-    let idx = try ExistingIndex(s); var n = [String: Int]()
+    let idx = try ExistingIndex(s)
+    say("compared against \(try s.all().count) items; \(idx.unsized) report no size and are matched by time only")
+    var n = [String: Int]()
     for i in try loadPlan(a) where i.original != nil {
         switch findExisting(i, idx, s, network: false) {
         case .none: n["new", default: 0] += 1
-        case .exact: n["identical original already in library", default: 0] += 1; say("DUPLICATE \(i.fileName)")
+        case .exact: n["identical original already in library", default: 0] += 1; say("DUPLICATE \(i.fileName)\(i.edited ? " (edited in Lightroom)" : "")")
         case .unknown: n["possible duplicate, original only in iCloud", default: 0] += 1; say("UNKNOWN \(i.fileName)")
         case .sameMoment: n["different file taken at the same second", default: 0] += 1; say("SAME-MOMENT \(i.fileName)")
         }

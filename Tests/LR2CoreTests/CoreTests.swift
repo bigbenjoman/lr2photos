@@ -64,3 +64,11 @@ private func temp() -> URL { FileManager.default.temporaryDirectory.appendingPat
     #expect(l.entry(for: A)?.localIdentifier == "id1" && l.entry(for: B)?.localIdentifier == "id2")
     #expect(try Ledger(url: u, library: "Other").entry(for: A) == nil)
 }
+
+@Test func catalogDatesParse() {
+    let z = TimeZone(secondsFromGMT: 3600)!, t = Date(timeIntervalSince1970: 1_678_032_312)
+    for s in ["2023-03-05T16:05:12.083Z", "2023-03-05T19:05:12.402+03:00", "2023-03-05T17:05:12"] {
+        #expect(CaptureDate.parse(s, localZone: z) == t)
+    }
+    #expect(CaptureDate.parse("nonsense") == nil)
+}
