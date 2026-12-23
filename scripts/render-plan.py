@@ -13,7 +13,16 @@ os.makedirs(a.out, exist_ok=True)
 here = os.path.dirname(os.path.abspath(__file__))
 items = [i for i in json.load(open(a.plan)) if i["edited"]]
 todo = [i["exported"] for i in items if i.get("exported")]
-todo = [p for p in todo if not os.path.exists(os.path.join(a.out, os.path.basename(p) + ".jpg"))]
+
+
+def current(p):
+    """A render counts only if it is newer than the exported photo and its settings."""
+    r = os.path.join(a.out, os.path.basename(p) + ".jpg")
+    sources = [p] + [os.path.splitext(p)[0] + e for e in (".xmp", ".acr")]
+    return os.path.exists(r) and os.path.getmtime(r) > max(os.path.getctime(s) for s in sources if os.path.exists(s))
+
+
+todo = [p for p in todo if not current(p)]
 print(f"edited {len(items)}; without an exported file {sum(not i.get('exported') for i in items)}; to render {len(todo)}", flush=True)
 todo = todo[: a.limit]
 done, failed, start = 0, [], time.time()

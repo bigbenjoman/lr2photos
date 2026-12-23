@@ -72,3 +72,14 @@ private func temp() -> URL { FileManager.default.temporaryDirectory.appendingPat
     }
     #expect(CaptureDate.parse("nonsense") == nil)
 }
+
+@Test func badBytesDoNotHideTheEditFlag() {
+    let d = Data("<x:xmpmeta crs:HasSettings=\"False\">".utf8) + Data([0xff, 0xe9]) + Data("</x:xmpmeta>".utf8)
+    #expect(XMP.embeddedPacket(in: d).flatMap(XMP.hasSettings) == false)
+}
+
+@Test func aLaterCameraPacketDoesNotHideLightrooms() {
+    let d = Data("<x:xmpmeta crs:HasSettings=\"True\"></x:xmpmeta>..<x:xmpmeta depth></x:xmpmeta>".utf8)
+    #expect(XMP.embeddedPacket(in: d).flatMap(XMP.hasSettings) == true)
+    #expect(XMP.embeddedPacket(in: Data("<x:xmpmeta depth></x:xmpmeta>".utf8)) == "<x:xmpmeta depth></x:xmpmeta>")
+}

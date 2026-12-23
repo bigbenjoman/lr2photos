@@ -8,6 +8,7 @@
     var src = new File(LR_JOB.files[i]), t = new Date(), d = null;
     try {
       d = app.open(src);
+      if (d.colorProfileType == ColorProfile.NONE) d.colorProfileName = "sRGB IEC61966-2.1"; // untagged means sRGB
       var info = d.width.as("px") + "x" + d.height.as("px") + " " + d.colorProfileName;
       if (d.colorProfileName != "Display P3") d.convertProfile("Display P3", Intent.RELATIVECOLORIMETRIC, true, true);
       if (d.layers.length > 1) d.flatten();

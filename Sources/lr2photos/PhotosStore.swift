@@ -50,7 +50,7 @@ final class PhotosStore {
     }
 
     /// Creates one asset: untouched original plus, for edited photos, Adobe's render as a revertible edit.
-    func add(_ item: PlanItem, willCommit: @escaping (String) throws -> Void) throws -> String {
+    func add(_ item: PlanItem, album: PHAssetCollection? = nil, willCommit: @escaping (String) throws -> Void) throws -> String {
         guard let path = item.original else { throw Stop("no original") }
         let original = URL(fileURLWithPath: path)
         guard try Hashing.sha256(original) == item.sha256 else { throw Stop("original changed on disk since planning") }
@@ -74,6 +74,10 @@ final class PhotosStore {
                 do {
                     try willCommit(ph.localIdentifier)
                     id = ph.localIdentifier
+                    if let album {
+                        guard let c = PHAssetCollectionChangeRequest(for: album) else { throw Stop("cannot change album") }
+                        c.addAssets([ph] as NSArray)
+                    }
                     if let r = item.render, let provenance {
                         let out = PHContentEditingOutput(placeholderForCreatedAsset: ph)
                         out.adjustmentData = PHAdjustmentData(formatIdentifier: Provenance.format,
@@ -88,6 +92,20 @@ final class PhotosStore {
         if let inner { throw Stop("edit could not be attached; inspect the last imported asset: \(inner)") }
         guard let id else { throw Stop("Photos returned no identifier") }
         return id
+    }
+
+    /// The user's album with this title, created if there is none.
+    func album(_ title: String) throws -> PHAssetCollection {
+        func find() throws -> PHAssetCollection? {
+            var hit: PHAssetCollection?
+            PHAssetCollection.fetchAssetCollections(with: .album, subtype: .albumRegular, options: try options())
+                .enumerateObjects { c, _, stop in if c.localizedTitle == title { hit = c; stop.pointee = true } }
+            return hit
+        }
+        if let a = try find() { return a }
+        try library.performChangesAndWait { _ = PHAssetCollectionChangeRequest.creationRequestForAssetCollection(withTitle: title) }
+        guard let a = try find() else { throw Stop("could not create album \(title)") }
+        return a
     }
 
     /// Attaches Adobe's render to a photo already in the library. The original is untouched and revertible.

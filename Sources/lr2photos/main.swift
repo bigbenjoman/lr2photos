@@ -24,7 +24,8 @@ struct Args {
 }
 
 func loadPlan(_ a: Args) throws -> [PlanItem] {
-    let u = URL(fileURLWithPath: try a.need("work")).appendingPathComponent("plan.json")
+    // --plan runs part of a plan (a trial, say) against the same ledger, so nothing is repeated later.
+    let u = try a["plan"].map { URL(fileURLWithPath: $0) } ?? URL(fileURLWithPath: a.need("work")).appendingPathComponent("plan.json")
     return try JSONDecoder().decode([PlanItem].self, from: Data(contentsOf: u))
 }
 func openLedger(_ a: Args, _ s: PhotosStore) throws -> Ledger {
@@ -118,7 +119,9 @@ func importCommand(_ a: Args) throws {
     let ledger = try openLedger(a, s), index = try ExistingIndex(s)
     say("library: \(s.name); assets before: \(try s.all().count); ready: \(ready.count) of \(plan.count)")
     var added = 0, skipped = 0, held = 0, failed = 0, editsLeft = 0
+    var review: PHAssetCollection?, reviewed = 0
     for i in ready {
+        var twin = false
         if let e = ledger.entry(for: i.sha256), try s.asset(e.localIdentifier) != nil {
             if e.state == .done { skipped += 1 } else { held += 1; say("HELD \(i.fileName): an earlier run stopped part-way; asset \(e.localIdentifier) exists, check it") }
             continue
@@ -128,15 +131,17 @@ func importCommand(_ a: Args) throws {
             if i.edited && !x.hasAdjustments { editsLeft += 1; say("  its Lightroom edit was NOT added: the existing photo is left alone") }
             continue
         case .unknown(let x): held += 1; say("HELD \(i.fileName): could not read possible duplicate \(x.localIdentifier)"); continue
-        case .sameMoment, .none: break
+        case .sameMoment: twin = true
+        case .none: break
         }
         guard let free = try? URL(fileURLWithPath: NSHomeDirectory()).resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage, free > 50_000_000_000 else {
             throw Stop("less than 50 GB free; stopping so iCloud can catch up")
         }
         var pending: String?
         do {
-            let id = try autoreleasepool { try s.add(i) { pending = $0; try ledger.record(i.sha256, id: $0, .pending) } }
-            try ledger.record(i.sha256, id: id, .done); added += 1
+            if twin, review == nil, let title = a["review-album"] { review = try s.album(title) }
+            let id = try autoreleasepool { try s.add(i, album: twin ? review : nil) { pending = $0; try ledger.record(i.sha256, id: $0, .pending) } }
+            try ledger.record(i.sha256, id: id, .done); added += 1; if twin { reviewed += 1 }
             say("ADDED \(i.fileName)\(i.edited ? " + Lightroom edit" : "")")
         } catch {
             failed += 1; say("FAILED \(i.fileName): \(error)")
@@ -144,6 +149,7 @@ func importCommand(_ a: Args) throws {
         }
     }
     say("added \(added), already present \(skipped), held \(held), failed \(failed); assets after: \(try s.all().count)")
+    if reviewed > 0 { say("another version from the same second was already there for \(reviewed)\(review == nil ? "" : "; these are in the review album")") }
     if editsLeft > 0 { say("edits not added because the original was already in Photos: \(editsLeft)") }
     if failed + held > 0 { throw Stop("some photos need attention") }
 }
@@ -267,7 +273,7 @@ func attachCommand(_ a: Args) throws {
 let usage = """
     lr2photos plan --catalog MCAT --originals DIR --export DIR [--renders DIR] [--only LIST] --work DIR
     lr2photos duplicates --work DIR [--test-library LIB]       read-only
-    lr2photos import --work DIR --test-library LIB
+    lr2photos import --work DIR --test-library LIB [--plan FILE] [--review-album TITLE]
     lr2photos attach-edits --work DIR [--test-library LIB] [--apply COUNT]   lists only, without --apply
     lr2photos verify --work DIR [--test-library LIB]
     lr2photos revert-test --work DIR --test-library LIB
